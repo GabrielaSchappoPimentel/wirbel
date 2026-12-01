@@ -31,7 +31,7 @@ typedef struct {
     bool         calib;
     int          cal_us[3];
     int          cal_motor;      // 0 = A, 1 = B
-    int          cal_motor_pct;
+    int          cal_motor_pct;  // -100..100 (negativo = re)
     uint32_t     cal_motor_ate;
     // saidas da task de controle (lidas pela telemetria)
     estado_t     estado;
@@ -40,6 +40,8 @@ typedef struct {
     uint8_t      brake;
     uint8_t      drs_pct;
     uint16_t     vbat_mv;
+    bool         re;
+    bool         trocando;
 } compartilhado_t;
 
 static SemaphoreHandle_t mtx;
@@ -90,6 +92,8 @@ void control_snapshot(control_snapshot_t *out)
     out->drs_pct    = st.drs_pct;
     out->vbat_mv    = st.vbat_mv;
     out->seq_eco    = st.ultimo_seq;
+    out->re         = st.re;
+    out->trocando   = st.trocando;
     out->calibrando = st.calib;
     xSemaphoreGive(mtx);
 }
@@ -118,7 +122,7 @@ void control_calib_motor(int motor, int pct)
 {
     xSemaphoreTake(mtx, portMAX_DELAY);
     st.cal_motor = motor ? 1 : 0;
-    st.cal_motor_pct = limitar(pct, 0, 100);
+    st.cal_motor_pct = limitar(pct, -100, 100);
     st.cal_motor_ate = agora_ms() + CAL_MOTOR_MS;
     xSemaphoreGive(mtx);
 }
@@ -160,12 +164,13 @@ static void control_task(void *arg)
     int vbat = bat_ler_mv();
     int drs = 0;
     int rampa = 0;
-    int acum_freio = 0;   // acumulador do freio proporcional
+    int acum_freio = 0;            // acumulador do freio eletrico proporcional
+    bool sentido_re = false;       // sentido que os motores estao usando agora
+    uint32_t ultimo_movimento = agora_ms();
     int ciclo = 0;
     int estado_anterior = -1;
     bool calib_anterior = false;
-
-        uint32_t atrasos = 0;
+    uint32_t atrasos = 0;
     uint32_t t_aviso = agora_ms();
 
     TickType_t ultimo = xTaskGetTickCount();
@@ -221,20 +226,24 @@ static void control_task(void *arg)
             calib_anterior = calib;
             armado = false;
             rampa = 0;
+            sentido_re = false;
         }
 
         // 3. Modo calibracao: servos na posicao pedida, motor so no teste de 2 s
         if (calib) {
-            bool pode_motor = !sem_bateria && !corte && cal_pct > 0;
-            int pct = cal_pct * pct_maximo(vbat) / 100;
+            bool re_cal = cal_pct < 0;
+            int mag = abs(cal_pct);
+            bool pode_motor = !sem_bateria && !corte && mag > 0;
+            int pct = mag * pct_maximo(vbat) / 100;
             act_servo_us(SERVO_DIRECAO, cal_us[SERVO_DIRECAO]);
             act_servo_us(SERVO_FREIO,   cal_us[SERVO_FREIO]);
             act_servo_us(SERVO_DRS,     cal_us[SERVO_DRS]);
-            act_motores(pode_motor, cal_motor == 0 ? pct : 0, cal_motor == 1 ? pct : 0);
+            act_motores(pode_motor, cal_motor == 0 ? pct : 0, cal_motor == 1 ? pct : 0, re_cal);
 
             xSemaphoreTake(mtx, portMAX_DELAY);
             st.estado = ESTADO_DESARMADO;
             st.throttle = 0; st.steer = 0; st.brake = 0; st.drs_pct = 0;
+            st.re = false; st.trocando = false;
             st.vbat_mv = (uint16_t)limitar(vbat, 0, 65535);
             xSemaphoreGive(mtx);
             continue;
@@ -244,7 +253,7 @@ static void control_task(void *arg)
         if (!link_ok)               armado = false;
         else if (cmd.throttle == 0) armado = true;
 
-        // 5. Estado e valores aplicados
+        // 5. Estado e valores pedidos
         estado_t estado;
         int thr = cmd.throttle;
         int steer = cmd.steer;
@@ -263,14 +272,32 @@ static void control_task(void *arg)
             estado = ESTADO_ARMADO;
         }
 
-        // 6. Rampa do acelerador: sobe devagar, desce na hora
+        // 6. Sentido (frente/re). So troca com o motor parado ha RE_ESPERA_MS:
+        //    inverter o motor girando da um pico de corrente que pode reiniciar o ESP32.
+        //    Sem link, o pedido volta a ser "frente".
+        bool pede_re = link_ok && (cmd.flags & CMD_FLAG_RE);
+        bool trocando = false;
+        if (pede_re != sentido_re) {
+            trocando = true;
+            thr = 0;   // solta o acelerador ate poder trocar
+            if (rampa == 0 && (uint32_t)(agora - ultimo_movimento) >= RE_ESPERA_MS) {
+                sentido_re = pede_re;
+                trocando = false;
+                ESP_LOGI(TAG, "sentido: %s", sentido_re ? "RE" : "FRENTE");
+            }
+        }
+        if (sentido_re) thr = thr * RE_MAX_PCT / 100;
+
+        // 7. Rampa do acelerador: sobe devagar, desce na hora
         if (thr > rampa) rampa = (thr - rampa > MOTOR_RAMPA_PASSO) ? rampa + MOTOR_RAMPA_PASSO : thr;
         else             rampa = thr;
+        if (rampa > 0) ultimo_movimento = agora;
 
-        // 7. DRS: fecha na hora (sem link, corte, desarmado ou freando);
+        // 8. DRS: fecha na hora (sem link, corte, desarmado, freando ou de re);
         //    senao segue a direcao, abrindo devagar e fechando mais rapido
         bool fecha_agora = (estado == ESTADO_SEM_LINK) || (estado == ESTADO_CORTE) ||
-                           (estado == ESTADO_DESARMADO) || (brk > DRS_FREIO_LIMIAR);
+                           (estado == ESTADO_DESARMADO) || (brk > DRS_FREIO_LIMIAR) ||
+                           sentido_re || trocando;
         if (fecha_agora) {
             drs = 0;
         } else {
@@ -279,11 +306,12 @@ static void control_task(void *arg)
             else if (alvo < drs) drs = (drs - alvo > DRS_PASSO_FECHA) ? drs - DRS_PASSO_FECHA : alvo;
         }
 
-        // 8. Atuadores
+        // 9. Motores. Freio eletrico proporcional: com brk = 30, freia em 30 de cada
+        //    100 ciclos, espalhados (acumulador), e deixa as rodas livres no resto.
+        //    Sem acelerador e sem freio: roda livre (inercia).
         bool motores_ok = (estado == ESTADO_ARMADO || estado == ESTADO_BAT_BAIXA);
         int pct_motor = rampa * pct_maximo(vbat) / 100;
-                // Freio eletrico proporcional: com brk = 30, freia em 30 de cada 100 ciclos,
-        // espalhados (acumulador), e deixa as rodas livres no resto.
+
         bool frear_motor = false;
         if (FREIO_ELETRICO && brk > 0 && !sem_bateria) {
             acum_freio += brk;
@@ -296,12 +324,14 @@ static void control_task(void *arg)
         }
 
         if (frear_motor) act_motores_freio();
-        else             act_motores(motores_ok, pct_motor, pct_motor);
+        else             act_motores(motores_ok, pct_motor, pct_motor, sentido_re);
+
+        // 10. Servos
         act_servo_us(SERVO_DIRECAO, us_direcao(steer));
         act_servo_us(SERVO_FREIO,   us_entre(FREIO_SOLTO_US, FREIO_APERTADO_US, brk));
         act_servo_us(SERVO_DRS,     us_entre(DRS_FECHADO_US, DRS_ABERTO_US, drs));
 
-        // 9. Publica o resultado para a telemetria
+        // 11. Publica o resultado para a telemetria
         xSemaphoreTake(mtx, portMAX_DELAY);
         st.estado = estado;
         st.throttle = (uint8_t)rampa;
@@ -309,6 +339,8 @@ static void control_task(void *arg)
         st.brake = (uint8_t)brk;
         st.drs_pct = (uint8_t)drs;
         st.vbat_mv = (uint16_t)limitar(vbat, 0, 65535);
+        st.re = sentido_re;
+        st.trocando = trocando;
         xSemaphoreGive(mtx);
 
         if ((int)estado != estado_anterior) {
@@ -326,7 +358,7 @@ void control_init(void)
     act_init();
     bat_init();
 
-    // Posicao segura antes de qualquer comando: freio apertado, asa fechada
+    // Posicao segura antes de qualquer comando: direcao no centro, asa fechada
     act_servo_us(SERVO_DIRECAO, DIR_CENTRO_US);
     act_servo_us(SERVO_FREIO,   FREIO_APERTADO_US);
     act_servo_us(SERVO_DRS,     DRS_FECHADO_US);

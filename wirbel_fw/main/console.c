@@ -7,6 +7,7 @@
 #include "esp_log.h"
 
 #include "act.h"
+#include "config.h"
 #include "console.h"
 #include "control.h"
 
@@ -20,8 +21,8 @@ static void ajuda(void)
     ESP_LOGI(TAG, "  d <us>       servo da direcao (ex.: d 1500)");
     ESP_LOGI(TAG, "  f <us>       servo do freio");
     ESP_LOGI(TAG, "  r <us>       servo do DRS");
-    ESP_LOGI(TAG, "  ma <pct>     motor A por 2 s (ex.: ma 30)");
-    ESP_LOGI(TAG, "  mb <pct>     motor B por 2 s");
+    ESP_LOGI(TAG, "  ma <pct>     motor A por 2 s (ex.: ma 30; ma -30 = re)");
+    ESP_LOGI(TAG, "  mb <pct>     motor B por 2 s (negativo = re)");
     ESP_LOGI(TAG, "  bat          mostra a tensao da bateria");
 }
 
@@ -46,6 +47,10 @@ static void processar(const char *l)
         control_calib_servo(SERVO_DIRECAO, v);
         ESP_LOGI(TAG, "direcao = %d us", v);
     } else if (sscanf(l, "f %d", &v) == 1) {
+        if (!FREIO_SERVO) {
+            ESP_LOGW(TAG, "servo do freio desativado (FREIO_SERVO = 0 no config.h)");
+            return;
+        }
         control_calib_servo(SERVO_FREIO, v);
         ESP_LOGI(TAG, "freio = %d us", v);
     } else if (sscanf(l, "r %d", &v) == 1) {

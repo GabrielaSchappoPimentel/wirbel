@@ -30,6 +30,11 @@ static const int PINO_SERVO[3] = { PIN_SERVO_DIRECAO, PIN_SERVO_FREIO, PIN_SERVO
 #define CANAL_MOTOR_A LEDC_CHANNEL_3
 #define CANAL_MOTOR_B LEDC_CHANNEL_4
 
+static bool servo_ativo(int i)
+{
+    return !(i == SERVO_FREIO && !FREIO_SERVO);
+}
+
 static void configurar_canal(ledc_channel_t canal, int pino, ledc_timer_t timer)
 {
     ledc_channel_config_t c = {
@@ -92,46 +97,50 @@ void act_init(void)
     };
     ESP_ERROR_CHECK(ledc_timer_config(&tm));
 
-    // 3. Canais
+    // 3. Canais (o do freio so existe se houver servo de freio)
     for (int i = 0; i < 3; i++) {
-        configurar_canal(CANAL_SERVO[i], PINO_SERVO[i], SERVO_TIMER);
+        if (servo_ativo(i)) configurar_canal(CANAL_SERVO[i], PINO_SERVO[i], SERVO_TIMER);
     }
     configurar_canal(CANAL_MOTOR_A, PIN_MOTOR_PWMA, MOTOR_TIMER);
     configurar_canal(CANAL_MOTOR_B, PIN_MOTOR_PWMB, MOTOR_TIMER);
 
-    ESP_LOGI(TAG, "atuadores prontos (motores desligados)");
+    ESP_LOGI(TAG, "atuadores prontos (motores desligados%s)",
+             FREIO_SERVO ? "" : ", sem servo de freio");
 }
 
 void act_servo_us(servo_t s, int us)
 {
-    if ((int)s < 0 || (int)s > 2) return;
+    if ((int)s < 0 || (int)s > 2 || !servo_ativo(s)) return;
     us = limitar(us, SERVO_US_MIN, SERVO_US_MAX);
     uint32_t duty = (uint32_t)us * SERVO_MAX / SERVO_PER_US;
     escrever(CANAL_SERVO[s], duty);
 }
 
-static void um_motor(int in1, int in2, ledc_channel_t canal, bool invertido, int pct)
+// para_tras = true inverte IN1/IN2. O "invertido" do config.h corrige motor montado ao contrario.
+static void um_motor(int in1, int in2, ledc_channel_t canal, bool para_tras, int pct)
 {
     pct = limitar(pct, 0, 100);
     if (pct == 0) {
-        gpio_set_level(in1, 0);   // roda livre
+        gpio_set_level(in1, 0);   // roda livre (inercia)
         gpio_set_level(in2, 0);
         escrever(canal, 0);
         return;
     }
-    gpio_set_level(in1, invertido ? 0 : 1);
-    gpio_set_level(in2, invertido ? 1 : 0);
+    // Primeiro desliga o lado que vai mudar, depois liga o outro: nunca os dois em 1
+    // por engano durante a troca (seria freio, nao estrago, mas evita trancos)
+    gpio_set_level(para_tras ? in1 : in2, 0);
+    gpio_set_level(para_tras ? in2 : in1, 1);
     escrever(canal, (uint32_t)pct * MOTOR_MAX / 100);
 }
 
-void act_motores(bool habilita, int pct_a, int pct_b)
+void act_motores(bool habilita, int pct_a, int pct_b, bool re)
 {
     if (!habilita) {
         pct_a = 0;
         pct_b = 0;
     }
-    um_motor(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CANAL_MOTOR_A, MOTOR_A_INVERTIDO, pct_a);
-    um_motor(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CANAL_MOTOR_B, MOTOR_B_INVERTIDO, pct_b);
+    um_motor(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CANAL_MOTOR_A, re != (bool)MOTOR_A_INVERTIDO, pct_a);
+    um_motor(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CANAL_MOTOR_B, re != (bool)MOTOR_B_INVERTIDO, pct_b);
     gpio_set_level(PIN_MOTOR_STBY, habilita ? 1 : 0);
 }
 

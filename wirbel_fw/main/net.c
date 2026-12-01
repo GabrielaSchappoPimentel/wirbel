@@ -138,6 +138,8 @@ static void udp_task(void *arg)
                 .steer    = s.steer,
                 .brake    = s.brake,
                 .rx_por_s = (uint8_t)(rx_por_s > 255 ? 255 : rx_por_s),
+                .flags    = (uint8_t)((s.re ? TEL_FLAG_RE : 0) |
+                                      (s.trocando ? TEL_FLAG_TROCANDO : 0)),
             };
             sendto(sock, &t, sizeof(t), 0, (struct sockaddr *)&cliente, sizeof(cliente));
         }
@@ -155,8 +157,9 @@ static void udp_task(void *arg)
             control_snapshot_t s;
             control_snapshot(&s);
             if (!s.calibrando) {
-                ESP_LOGI(TAG, "rx %lu/s | %s | vbat=%u mV acel=%u dir=%d freio=%u drs=%u%%",
+                ESP_LOGI(TAG, "rx %lu/s | %s%s | vbat=%u mV acel=%u dir=%d freio=%u drs=%u%%",
                          (unsigned long)rx_por_s, control_nome_estado(s.estado),
+                         s.re ? " RE" : "",
                          (unsigned)s.vbat_mv, (unsigned)s.throttle, (int)s.steer,
                          (unsigned)s.brake, (unsigned)s.drs_pct);
             }
