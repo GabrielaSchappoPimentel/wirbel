@@ -43,8 +43,13 @@ static void configurar_canal(ledc_channel_t canal, int pino, ledc_timer_t timer)
     ESP_ERROR_CHECK(ledc_channel_config(&c));
 }
 
+// Ultimo duty escrito em cada canal (0..4). So escreve no hardware quando muda.
+static uint32_t ultimo_duty[5] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+
 static void escrever(ledc_channel_t canal, uint32_t duty)
 {
+    if (ultimo_duty[canal] == duty) return;
+    ultimo_duty[canal] = duty;
     ledc_set_duty(MODO, canal, duty);
     ledc_update_duty(MODO, canal);
 }
@@ -128,4 +133,16 @@ void act_motores(bool habilita, int pct_a, int pct_b)
     um_motor(PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, CANAL_MOTOR_A, MOTOR_A_INVERTIDO, pct_a);
     um_motor(PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, CANAL_MOTOR_B, MOTOR_B_INVERTIDO, pct_b);
     gpio_set_level(PIN_MOTOR_STBY, habilita ? 1 : 0);
+}
+
+void act_motores_freio(void)
+{
+    // IN1 = IN2 = 1 primeiro: a transicao vai direto de "andando" para "freio"
+    gpio_set_level(PIN_MOTOR_AIN1, 1);
+    gpio_set_level(PIN_MOTOR_AIN2, 1);
+    gpio_set_level(PIN_MOTOR_BIN1, 1);
+    gpio_set_level(PIN_MOTOR_BIN2, 1);
+    escrever(CANAL_MOTOR_A, MOTOR_MAX);
+    escrever(CANAL_MOTOR_B, MOTOR_MAX);
+    gpio_set_level(PIN_MOTOR_STBY, 1);   // no TB6612, o freio so funciona fora do standby
 }

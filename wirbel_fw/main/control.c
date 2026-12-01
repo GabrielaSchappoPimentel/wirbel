@@ -160,15 +160,31 @@ static void control_task(void *arg)
     int vbat = bat_ler_mv();
     int drs = 0;
     int rampa = 0;
+    int acum_freio = 0;   // acumulador do freio proporcional
     int ciclo = 0;
     int estado_anterior = -1;
     bool calib_anterior = false;
 
+        uint32_t atrasos = 0;
+    uint32_t t_aviso = agora_ms();
+
     TickType_t ultimo = xTaskGetTickCount();
 
     while (true) {
-        vTaskDelayUntil(&ultimo, pdMS_TO_TICKS(CONTROLE_PERIODO_MS));
+        // Se o ciclo anterior passou de 10 ms, xTaskDelayUntil nao espera nada.
+        // Nesse caso cede 1 tick a forca (senao a task nunca dorme e o watchdog dispara)
+        if (xTaskDelayUntil(&ultimo, pdMS_TO_TICKS(CONTROLE_PERIODO_MS)) == pdFALSE) {
+            atrasos++;
+            vTaskDelay(1);
+            ultimo = xTaskGetTickCount();
+        }
         uint32_t agora = agora_ms();
+        if (atrasos > 0 && (uint32_t)(agora - t_aviso) >= 5000) {
+            ESP_LOGW(TAG, "ciclo de controle atrasou %lu vezes nos ultimos 5 s",
+                     (unsigned long)atrasos);
+            atrasos = 0;
+            t_aviso = agora;
+        }
 
         // 1. Copia as entradas (secao curta protegida)
         xSemaphoreTake(mtx, portMAX_DELAY);
@@ -266,7 +282,21 @@ static void control_task(void *arg)
         // 8. Atuadores
         bool motores_ok = (estado == ESTADO_ARMADO || estado == ESTADO_BAT_BAIXA);
         int pct_motor = rampa * pct_maximo(vbat) / 100;
-        act_motores(motores_ok, pct_motor, pct_motor);
+                // Freio eletrico proporcional: com brk = 30, freia em 30 de cada 100 ciclos,
+        // espalhados (acumulador), e deixa as rodas livres no resto.
+        bool frear_motor = false;
+        if (FREIO_ELETRICO && brk > 0 && !sem_bateria) {
+            acum_freio += brk;
+            if (acum_freio >= 100) {
+                acum_freio -= 100;
+                frear_motor = true;
+            }
+        } else {
+            acum_freio = 0;
+        }
+
+        if (frear_motor) act_motores_freio();
+        else             act_motores(motores_ok, pct_motor, pct_motor);
         act_servo_us(SERVO_DIRECAO, us_direcao(steer));
         act_servo_us(SERVO_FREIO,   us_entre(FREIO_SOLTO_US, FREIO_APERTADO_US, brk));
         act_servo_us(SERVO_DRS,     us_entre(DRS_FECHADO_US, DRS_ABERTO_US, drs));

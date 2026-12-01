@@ -1,3 +1,4 @@
 {
-    "cmake.sourceDirectory": "/home/gabriela/Projetos/wirbel/wirbel_fw"
+    "cmake.sourceDirectory": "/home/gabriela/Projetos/wirbel/wirbel_fw",
+    "idf.currentSetup": "/home/gabriela/.espressif/v6.1/esp-idf"
 }

@@ -17,3 +17,6 @@ void act_servo_us(servo_t s, int us);
 // habilita = false desliga o driver (STBY em LOW).
 // pct_a e pct_b: 0..100, sempre para frente (nao ha re). 0 = roda livre.
 void act_motores(bool habilita, int pct_a, int pct_b);
+
+// Freio eletrico: liga os dois terminais de cada motor (IN1=IN2=1, PWM=100%).
+void act_motores_freio(void);
