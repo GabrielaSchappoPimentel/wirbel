@@ -165,6 +165,7 @@ static void control_task(void *arg)
     int drs = 0;
     int rampa = 0;
     int acum_freio = 0;            // acumulador do freio eletrico proporcional
+    int freio_x10 = 0;             // forca atual do freio eletrico, em decimos de %
     bool sentido_re = false;       // sentido que os motores estao usando agora
     uint32_t ultimo_movimento = agora_ms();
     int ciclo = 0;
@@ -312,11 +313,31 @@ static void control_task(void *arg)
         bool motores_ok = (estado == ESTADO_ARMADO || estado == ESTADO_BAT_BAIXA);
         int pct_motor = rampa * pct_maximo(vbat) / 100;
 
+                // Forca do freio eletrico, em decimos de % (0..1000):
+        //  a) curva: LT pela metade da 25% em vez de 50% (dosagem fina no inicio)
+        //  b) limite: nunca passa de FREIO_MAX_PCT
+        //  c) rampa: sobe ate o alvo em FREIO_RAMPA_MS; soltar o LT solta na hora
+        int alvo_x10 = 0;
+        if (FREIO_ELETRICO && !sem_bateria) {
+            int pedido = FREIO_CURVA ? brk * brk / 100 : brk;
+            alvo_x10 = pedido * FREIO_MAX_PCT / 10;
+        }
+        int passo_x10 = (FREIO_RAMPA_MS > 0)
+                            ? FREIO_MAX_PCT * 10 * CONTROLE_PERIODO_MS / FREIO_RAMPA_MS
+                            : 1000;
+        if (passo_x10 < 1) passo_x10 = 1;
+        if (alvo_x10 > freio_x10) {
+            freio_x10 = (alvo_x10 - freio_x10 > passo_x10) ? freio_x10 + passo_x10 : alvo_x10;
+        } else {
+            freio_x10 = alvo_x10;
+        }
+
+        // Aplica a forca espalhando as frenagens: com 30%, freia 3 de cada 10 ciclos
         bool frear_motor = false;
-        if (FREIO_ELETRICO && brk > 0 && !sem_bateria) {
-            acum_freio += brk;
-            if (acum_freio >= 100) {
-                acum_freio -= 100;
+        if (freio_x10 > 0) {
+            acum_freio += freio_x10;
+            if (acum_freio >= 1000) {
+                acum_freio -= 1000;
                 frear_motor = true;
             }
         } else {
@@ -336,7 +357,7 @@ static void control_task(void *arg)
         st.estado = estado;
         st.throttle = (uint8_t)rampa;
         st.steer = (int8_t)steer;
-        st.brake = (uint8_t)brk;
+                st.brake = (uint8_t)(FREIO_ELETRICO ? freio_x10 / 10 : brk);   // o que foi aplicado
         st.drs_pct = (uint8_t)drs;
         st.vbat_mv = (uint16_t)limitar(vbat, 0, 65535);
         st.re = sentido_re;

@@ -7,12 +7,12 @@
 #define PIN_SERVO_DIRECAO 26
 #define PIN_SERVO_FREIO   25   // sem uso enquanto FREIO_SERVO = 0
 #define PIN_SERVO_DRS     32
-#define PIN_MOTOR_PWMA    23
-#define PIN_MOTOR_AIN1    21
-#define PIN_MOTOR_AIN2    22
-#define PIN_MOTOR_PWMB    16   // RX2
-#define PIN_MOTOR_BIN1    18
-#define PIN_MOTOR_BIN2    17   // TX2
+#define PIN_MOTOR_PWMA    16
+#define PIN_MOTOR_AIN1    18
+#define PIN_MOTOR_AIN2    17
+#define PIN_MOTOR_PWMB    23   // RX2
+#define PIN_MOTOR_BIN1    21
+#define PIN_MOTOR_BIN2    22   // TX2
 #define PIN_MOTOR_STBY    19
 #define PIN_VBAT          34   // ADC1: o ADC2 nao funciona com o Wi-Fi ligado
 
@@ -48,6 +48,9 @@
 // ---- Freio ----
 #define FREIO_ELETRICO     1      // 1 = o LT freia pelos motores (curto nos terminais)
 #define FREIO_SERVO        0      // 0 = sem servo de freio (pino D25 fica desligado)
+#define FREIO_MAX_PCT      40     // forca maxima do freio eletrico (LT a fundo), 0 a 100
+#define FREIO_RAMPA_MS     500    // tempo para o freio chegar na forca maxima
+#define FREIO_CURVA        1      // 1 = curva quadratica (frear de leve fica facil); 0 = linear
 
 // ---- Servos (em microssegundos). CALIBRAR com o modo de calibracao! ----
 // Enquanto nao calibrados, ficam parados em 1500 us (seguro).
@@ -58,8 +61,8 @@
 #define DIR_INVERTIDO      0      // 1 se virar para o lado errado
 #define FREIO_SOLTO_US     1500   // so usado com FREIO_SERVO = 1
 #define FREIO_APERTADO_US  1500   // so usado com FREIO_SERVO = 1
-#define DRS_ABERTO_US      1700
-#define DRS_FECHADO_US     1300
+#define DRS_ABERTO_US      1300
+#define DRS_FECHADO_US     1500
 
 // ---- DRS (asa automatica, em % de abertura: 100 = aberta) ----
 #define DRS_ZONA_ABERTA   15   // |direcao| ate aqui: asa totalmente aberta
